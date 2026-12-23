@@ -126,25 +126,31 @@ make model && make demo-onnx
 ### Store Persistence
 
 ```go
-// Save to disk (gob — compact binary)
+// Compact GVEC binary (fast, zero-reflection, 3 encoding modes)
+store.SaveBinaryAtomic("/data/vectors.gvec", vector.BinaryRaw)         // lossless, ~7x faster than gob
+store.SaveBinaryAtomic("/data/vectors.gvec", vector.BinaryByteShuffle) // 100% bit-exact lossless, byte-plane + flate
+store.SaveBinaryAtomic("/data/vectors.gvec", vector.BinaryFloat16)     // 2 B/dim IEEE-754 float16 (~2.9x smaller than gob)
+
+restored := vector.NewStore(vector.CosineDistance)
+restored.LoadBinary("/data/vectors.gvec")
+
+// Save to disk (gob — v1.3 compatible binary)
 store.Save("/data/vectors.db")
 store.SaveAtomic("/data/vectors.db") // temp + fsync + rename
 store.SaveJSON("/data/vectors.json") // human-readable alternative
 
 // Streaming (io.Writer / io.Reader)
+store.WriteBinaryTo(w, vector.BinaryByteShuffle)
+store.ReadBinaryFrom(r)
 store.WriteTo(w)
 store.ReadFrom(r)
 store.WriteJSONTo(w)
 store.ReadJSONFrom(r)
 
-// Restore later
-restored := vector.NewStore(vector.CosineDistance)
-restored.Load("/data/vectors.db")
-
 // Full roundtrip — metric, vectors, IDs, and optional metadata preserved
 ```
 
-Gob-encoded stores are compact (~4 bytes per float32 + overhead). For a 10K × 1536d store, expect ~60 MB on disk and ~200ms save/load times. `Load` / `ReadFrom` / `ReadJSONFrom` reject structurally invalid files (mismatched ID/vector/metadata lengths) and leave the store unchanged. v1.3 gob/JSON files still load; new metadata and RP option fields are additive with zero-value defaults.
+GVEC binary decoding uses bounded chunked reads so crafted headers cannot trigger upfront OOM allocations, validates metrics/flags/bounds, and leaves the store unchanged on error. `Load` / `ReadFrom` / `ReadJSONFrom` also reject structurally invalid files. v1.3 gob/JSON files still load.
 
 ### Embedder Persistence
 
@@ -226,7 +232,8 @@ store.SetMeta(id, m) / Meta(id)
 store.Remove(id)           // remove first match
 store.Len()                // count
 store.Save / Load / SaveJSON / LoadJSON / SaveAtomic
-store.WriteTo / ReadFrom / WriteJSONTo / ReadJSONFrom
+store.SaveBinary / SaveBinaryAtomic / LoadBinary
+store.WriteTo / ReadFrom / WriteJSONTo / ReadJSONFrom / WriteBinaryTo / ReadBinaryFrom
 ```
 
 Search options: `WithoutVectors()`, `WithPredicate(fn)`, `WithMetaEqual(key, value)`, `WithMaxDistance(d)`, `WithParallel(minN)`. `Rerank(query, hits, metric, k)` exact-rescores a candidate list. `Hybrid(vectorScore, lexicalScore, alpha)` blends two scores.
@@ -275,19 +282,35 @@ Adapter for any OpenAI-compatible embeddings API (OpenAI, Ollama, LM Studio, Voy
 
 ## Performance
 
-All benchmarks at 1536 dimensions on AMD EPYC.
+Benchmarks on Apple M2 Pro (pure Go, zero dependencies).
 
 ```
-BenchmarkDot-6                  7.5 µs     0 allocs
-BenchmarkCosine-6               9.4 µs     0 allocs
-BenchmarkEuclidean-6            8.7 µs     0 allocs
-BenchmarkManhattan-6            9.4 µs     0 allocs
-BenchmarkStoreSearch100-6       3.2 ms    63 KB
-BenchmarkStoreSearch1000-6     28.5 ms    74 KB
-BenchmarkStoreSearch10000-6   315  ms   185 KB
+# Vector ops & distances (1536d)
+BenchmarkDot-10                             477 ns/op      0 B/op     0 allocs/op
+BenchmarkNorm-10                            322 ns/op      0 B/op     0 allocs/op
+BenchmarkCosine-10                          522 ns/op      0 B/op     0 allocs/op
+BenchmarkEuclidean-10                       498 ns/op      0 B/op     0 allocs/op
+BenchmarkManhattan-10                       594 ns/op      0 B/op     0 allocs/op
+BenchmarkChebyshev-10                       794 ns/op      0 B/op     0 allocs/op
+
+# Exact & Approximate Search
+BenchmarkSearchCosine-10 (1K × 768d)        145 µs/op     31 KB/op   16 allocs/op
+BenchmarkSearchEuclidean-10 (1K × 768d)     148 µs/op     31 KB/op   17 allocs/op
+BenchmarkSearchIDs10000-10 (10K × 1536d)   4.22 ms/op    968 B/op     6 allocs/op
+BenchmarkInt8StoreSearch1000 (1K × 1536d)   553 µs/op    488 B/op     5 allocs/op
+BenchmarkRotatedStore1bit (1K × 1536d)      233 µs/op    258 KB RAM
+BenchmarkRotatedStore2bit (1K × 1536d)      407 µs/op    508 KB RAM
+BenchmarkRotatedStore4bit (1K × 1536d)      849 µs/op   1008 KB RAM
+BenchmarkHNSWSearch1000 (1K × 128d)          55 µs/op    7.6 KB/op    8 allocs/op
+
+# Store Encoding (1,000 × 768d)
+Gob (v1.3 compat)                  4,413 KB   encode  6.53 ms   decode  8.96 ms
+GVEC BinaryRaw (lossless)          3,007 KB   encode  0.91 ms   decode  1.99 ms
+GVEC BinaryByteShuffle (lossless)  2,578 KB   encode 12.60 ms   decode 20.90 ms
+GVEC BinaryFloat16 (2 B/dim)       1,507 KB   encode  4.97 ms   decode  3.03 ms
 ```
 
-Distance functions are **zero-allocation**. Cosine and Euclidean compute in a single pass.
+Distance functions are **zero-allocation** with 8-way unrolling and bounds-check elimination. Exact `Store` search uses 4-row register blocking and cached inverse norms.
 
 ## Security
 
@@ -318,17 +341,31 @@ Use `Store` up to ~100K vectors; switch to `hnsw.Index` beyond that and optional
 
 ## Quantization (`pkg/quantize`)
 
-Int8 scaling is a sibling type so float32 `Store` search never quietly loses precision.
+Quantized stores are sibling types so float32 `Store` search never quietly loses precision.
+
+### Hadamard-Rotated Quantization (1, 2, 3, or 4 bits)
+
+`RotatedQuantizer` and `RotatedStore` apply a deterministic Fast Walsh-Hadamard rotation (spreading outlier coordinates into near-Gaussian N(0, ||v||²/P) coordinates with zero training) followed by optimal Gaussian Lloyd-Max quantization and L1-LUT asymmetric distance scoring:
 
 ```go
 import "github.com/BackendStack21/go-vector/pkg/quantize"
 
+// 4-bit (8x smaller on pow2 dims, ~99% recall@10); also supports 1, 2, 3 bits
+rs, err := quantize.NewRotatedStore(1536, 4, vector.CosineDistance)
+rs.Add("doc", vec)
+hits := rs.SearchIDs(query, 10)
+rs.Save("/data/rotated.gvqt")
+```
+
+### Scalar Int8 Quantization
+
+```go
 q, scale := quantize.ToInt8(vec)
 vecApprox := quantize.FromInt8(q, scale)
 
 qs := quantize.NewInt8Store(vector.CosineDistance)
 qs.Add("doc", vec)
-qs.Search(query, 10)
+qs.SearchIDs(query, 10) // direct asymmetric int8 scoring, no store rebuild
 ```
 
 ## CLI

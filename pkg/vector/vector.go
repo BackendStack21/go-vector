@@ -52,15 +52,21 @@ func Dot(a, b Vector) float32 {
 		}
 		return sum
 	}
-	var s0, s1, s2, s3 float32
+	_ = a[n-1]
+	_ = b[n-1]
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
 	i := 0
-	for ; i+4 <= n; i += 4 {
+	for ; i+8 <= n; i += 8 {
 		s0 += a[i] * b[i]
 		s1 += a[i+1] * b[i+1]
 		s2 += a[i+2] * b[i+2]
 		s3 += a[i+3] * b[i+3]
+		s4 += a[i+4] * b[i+4]
+		s5 += a[i+5] * b[i+5]
+		s6 += a[i+6] * b[i+6]
+		s7 += a[i+7] * b[i+7]
 	}
-	sum := s0 + s1 + s2 + s3
+	sum := (s0 + s1 + s2 + s3) + (s4 + s5 + s6 + s7)
 	for ; i < n; i++ {
 		sum += a[i] * b[i]
 	}
@@ -82,15 +88,22 @@ func dotSelf(v Vector) float32 {
 		}
 		return sum
 	}
-	var s0, s1, s2, s3 float32
+	_ = v[n-1]
+	var s0, s1, s2, s3, s4, s5, s6, s7 float32
 	i := 0
-	for ; i+4 <= n; i += 4 {
-		s0 += v[i] * v[i]
-		s1 += v[i+1] * v[i+1]
-		s2 += v[i+2] * v[i+2]
-		s3 += v[i+3] * v[i+3]
+	for ; i+8 <= n; i += 8 {
+		v0, v1, v2, v3 := v[i], v[i+1], v[i+2], v[i+3]
+		v4, v5, v6, v7 := v[i+4], v[i+5], v[i+6], v[i+7]
+		s0 += v0 * v0
+		s1 += v1 * v1
+		s2 += v2 * v2
+		s3 += v3 * v3
+		s4 += v4 * v4
+		s5 += v5 * v5
+		s6 += v6 * v6
+		s7 += v7 * v7
 	}
-	sum := s0 + s1 + s2 + s3
+	sum := (s0 + s1 + s2 + s3) + (s4 + s5 + s6 + s7)
 	for ; i < n; i++ {
 		sum += v[i] * v[i]
 	}
@@ -123,8 +136,15 @@ func AddIn(dst, a, b Vector) Vector {
 	if len(a) != len(b) {
 		return nil
 	}
-	dst = resize(dst, len(a))
-	for i := range a {
+	n := len(a)
+	dst = resize(dst, n)
+	if n == 0 {
+		return dst
+	}
+	_ = a[n-1]
+	_ = b[n-1]
+	_ = dst[n-1]
+	for i := 0; i < n; i++ {
 		dst[i] = a[i] + b[i]
 	}
 	return dst
@@ -140,8 +160,15 @@ func SubIn(dst, a, b Vector) Vector {
 	if len(a) != len(b) {
 		return nil
 	}
-	dst = resize(dst, len(a))
-	for i := range a {
+	n := len(a)
+	dst = resize(dst, n)
+	if n == 0 {
+		return dst
+	}
+	_ = a[n-1]
+	_ = b[n-1]
+	_ = dst[n-1]
+	for i := 0; i < n; i++ {
 		dst[i] = a[i] - b[i]
 	}
 	return dst
@@ -154,8 +181,14 @@ func Scale(v Vector, s float32) Vector {
 
 // ScaleIn is Scale writing into dst. dst may alias v.
 func ScaleIn(dst, v Vector, s float32) Vector {
-	dst = resize(dst, len(v))
-	for i := range v {
+	n := len(v)
+	dst = resize(dst, n)
+	if n == 0 {
+		return dst
+	}
+	_ = v[n-1]
+	_ = dst[n-1]
+	for i := 0; i < n; i++ {
 		dst[i] = v[i] * s
 	}
 	return dst

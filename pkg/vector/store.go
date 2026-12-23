@@ -2,6 +2,7 @@ package vector
 
 import (
 	"encoding/gob"
+	"math"
 )
 
 func init() {
@@ -38,9 +39,17 @@ type Store struct {
 	dims     int
 	packedOK bool
 
-	norms2 []float32      // cached Σv², parallel to vectors
-	byID   map[string]int // id → first index
-	meta   []map[string]string
+	norms2   []float32      // cached Σv², parallel to vectors
+	invNorms []float64      // cached 1/√(Σv²) (0 when norm is 0), parallel to vectors
+	byID     map[string]int // id → first index
+	meta     []map[string]string
+}
+
+func invNormFromSq(n2 float32) float64 {
+	if n2 <= 0 || math.IsNaN(float64(n2)) || math.IsInf(float64(n2), 0) {
+		return 0
+	}
+	return 1.0 / math.Sqrt(float64(n2))
 }
 
 // NewStore creates a Store using the given distance metric.
@@ -86,6 +95,7 @@ func (s *Store) Clear() {
 	s.packedOK = false
 	s.dims = 0
 	s.norms2 = nil
+	s.invNorms = nil
 	s.byID = make(map[string]int)
 	s.meta = nil
 }
@@ -96,7 +106,9 @@ func (s *Store) Add(id string, v Vector) {
 	s.ids = append(s.ids, id)
 	cloned := s.appendVector(v)
 	s.vectors = append(s.vectors, cloned)
-	s.norms2 = append(s.norms2, dotSelf(cloned))
+	n2 := dotSelf(cloned)
+	s.norms2 = append(s.norms2, n2)
+	s.invNorms = append(s.invNorms, invNormFromSq(n2))
 	if s.meta != nil {
 		s.meta = append(s.meta, nil)
 	}
@@ -149,6 +161,7 @@ func (s *Store) Remove(id string) bool {
 			s.vectors[i] = s.vectors[last]
 		}
 		s.norms2[i] = s.norms2[last]
+		s.invNorms[i] = s.invNorms[last]
 		if s.meta != nil {
 			s.meta[i] = s.meta[last]
 		}
@@ -157,6 +170,7 @@ func (s *Store) Remove(id string) bool {
 	s.ids = s.ids[:last]
 	s.vectors = s.vectors[:last]
 	s.norms2 = s.norms2[:last]
+	s.invNorms = s.invNorms[:last]
 	if s.packedOK {
 		if last == 0 {
 			s.packed = s.packed[:0]
@@ -241,7 +255,9 @@ func (s *Store) replaceAt(i int, v Vector) {
 	} else {
 		s.vectors[i] = Clone(v)
 	}
-	s.norms2[i] = dotSelf(s.vectors[i])
+	n2 := dotSelf(s.vectors[i])
+	s.norms2[i] = n2
+	s.invNorms[i] = invNormFromSq(n2)
 }
 
 func (s *Store) firstIndex(id string) (int, bool) {
@@ -292,8 +308,11 @@ func (s *Store) rebuildAux() {
 		}
 	}
 	s.norms2 = make([]float32, len(s.vectors))
+	s.invNorms = make([]float64, len(s.vectors))
 	for i, v := range s.vectors {
-		s.norms2[i] = dotSelf(v)
+		n2 := dotSelf(v)
+		s.norms2[i] = n2
+		s.invNorms[i] = invNormFromSq(n2)
 	}
 	s.repackIfUniform()
 }

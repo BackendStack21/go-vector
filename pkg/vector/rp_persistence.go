@@ -4,6 +4,7 @@ import (
 	"encoding/gob"
 	"fmt"
 	"io"
+	"math"
 	"os"
 )
 
@@ -40,7 +41,7 @@ func (rp *RandomProjections) persist() rpPersistData {
 	for i, row := range rp.proj {
 		proj[i] = make([]rpRow, len(row))
 		for j, e := range row {
-			proj[i][j] = rpRow{Dim: e.dim, Val: e.val}
+			proj[i][j] = rpRow{Dim: int(e.dim), Val: e.val}
 		}
 	}
 	return rpPersistData{
@@ -60,8 +61,8 @@ func (rp *RandomProjections) persist() rpPersistData {
 }
 
 func validateRPPersist(data rpPersistData) error {
-	if data.OutputDim < 0 {
-		return fmt.Errorf("vector: corrupt embedder: negative output dim %d", data.OutputDim)
+	if data.OutputDim < 0 || data.OutputDim > math.MaxInt32 {
+		return fmt.Errorf("vector: corrupt embedder: invalid output dim %d", data.OutputDim)
 	}
 	for i, row := range data.Proj {
 		for _, e := range row {
@@ -84,7 +85,7 @@ func rpFromPersist(data rpPersistData) (*RandomProjections, error) {
 	for i, row := range data.Proj {
 		proj[i] = make([]projEntry, len(row))
 		for j, e := range row {
-			proj[i][j] = projEntry{dim: e.Dim, val: e.Val}
+			proj[i][j] = projEntry{dim: int32(e.Dim), val: e.Val}
 		}
 	}
 	ngrams := data.NGrams

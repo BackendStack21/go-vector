@@ -8,16 +8,19 @@ Vector similarity library. Core package is zero-dependency pure Go; optional `pk
 pkg/vector/                  ← core library (zero-dependency, pure Go)
   vector.go                  Vector type, Dot, Norm, Normalize, Add, Sub, Scale, Equal, EqualEps, Clone, Dims
   similarity.go              Metric enum, Cosine, CosineDist, Euclidean, Manhattan, Distance
-  store.go                   Store: NN search + Gob/JSON persistence (Save/Load/SaveJSON/LoadJSON)
-  embedder.go                Embedder interface
+  store.go                   Store: packed row-major storage + cached inverse norms
+  store_search.go            4-row blocked exact search, SearchOpts, Rerank
+  store_persist.go           Gob/JSON persistence (Save/Load/SaveJSON/LoadJSON)
+  store_binary.go            GVEC compact binary codec (BinaryRaw, BinaryByteShuffle, BinaryFloat16)
+  embedder.go                Embedder / BatchEmbedder interfaces
   http_embedder.go           HTTPEmbedder: OpenAI-compatible embeddings API adapter (stdlib net/http)
-  random_projections.go      RandomProjections: sparse JL projection + tokenizer
+  random_projections.go      RandomProjections: sparse JL projection + fast ASCII tokenizer
 pkg/onnx/                    ← local neural embeddings (depends on onnxruntime_go + x/text, CGo)
   embedder.go                Embedder: ONNX session, mean pooling, L2 normalization
   tokenizer.go               Pure-Go BERT WordPiece tokenizer (vocab.txt)
   testdata/                  Model files for tests (gitignored; fetch with `make model`)
-pkg/hnsw/                    ← optional pure-Go HNSW approximate index
-pkg/quantize/                ← optional int8 quantization + Int8Store
+pkg/hnsw/                    ← optional pure-Go HNSW approximate index (bitset + binary heaps + cached norms)
+pkg/quantize/                ← optional quantization: Int8Store + Hadamard-rotated 1–4 bit RotatedQuantizer/RotatedStore
 cmd/go-vector/               ← minimal CLI demo
 docs/                        ← GitHub Pages landing page
   index.html                 Dark-themed single-page site
@@ -26,7 +29,7 @@ docs/                        ← GitHub Pages landing page
 
 ## Conventions
 
-- **`pkg/vector` stays zero-dependency** — it must never import anything beyond stdlib: `math`, `sort`, `encoding/gob`, `encoding/json`, `os`, `strings`, `unicode`, `math/rand`, `net/http` (HTTPEmbedder). Heavyweight integrations (CGo, third-party) live in sibling packages like `pkg/onnx` so users who don't import them pay nothing.
+- **`pkg/vector` stays zero-dependency** — it must never import anything beyond stdlib: `math`, `sort`, `encoding/gob`, `encoding/json`, `encoding/binary`, `compress/flate`, `bufio`, `os`, `strings`, `unicode`, `math/rand`, `net/http` (HTTPEmbedder). Heavyweight integrations (CGo, third-party) live in sibling packages like `pkg/onnx` so users who don't import them pay nothing.
 - **`pkg/onnx` carries the only third-party deps** — `github.com/yalue/onnxruntime_go` (CGo binding) and `golang.org/x/text` (NFD for accent stripping). It also needs the ONNX Runtime shared library at runtime (`brew install onnxruntime`).
 - **Vector = []float32** — no struct, no interface, just a slice.
 - **Mismatched lengths → zero** — return zero/nil rather than panicking.

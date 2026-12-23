@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>go-vector — Vector Similarity in Pure Go</title>
-  <meta name="description" content="Zero-dependency vector similarity library for Go. Six metrics, exact and HNSW search, embeddings, and disk persistence. Pure Go, no CGo, no BLAS.">
+  <meta name="description" content="Zero-dependency vector similarity library for Go. Six metrics, 4-row blocked exact & HNSW search, Hadamard-rotated 1–4 bit quantization, compact GVEC binary encoding, and embeddings. Pure Go.">
   <meta property="og:title" content="go-vector — Vector Similarity in Pure Go">
-  <meta property="og:description" content="Zero-dependency vector similarity library. Six distance metrics, exact store plus optional HNSW, pure Go.">
+  <meta property="og:description" content="Zero-dependency vector similarity library. Six metrics, exact & HNSW search, Hadamard-rotated 1–4 bit encoding, and compact GVEC binary persistence in pure Go.">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
   <meta property="og:image" content="https://21no.de/logo-v2.png">
@@ -177,9 +177,9 @@
     <div class="nav-links">
       <a href="#features">Features</a>
       <a href="#embedding">Embedding</a>
-      <a href="#scale">Scale</a>
+      <a href="#scale">Encoding &amp; Scale</a>
       <a href="#persistence">Persistence</a>
-      <a href="#performance">Performance</a>
+      <a href="#performance">Benchmarks</a>
       <a href="#security">Security</a>
       <a href="https://github.com/BackendStack21/go-vector" target="_blank" rel="noopener">GitHub</a>
       <a href="#install" class="nav-cta">Get Started</a>
@@ -190,9 +190,9 @@
 <!-- Hero -->
 <section class="hero">
   <div class="container">
-    <div class="hero-badge"><span class="dot"></span> Zero-dependency core. Exact + HNSW search. Disk persistence.</div>
+    <div class="hero-badge"><span class="dot"></span> Zero-dependency core. Exact + HNSW search. Hadamard 1–4 bit &amp; GVEC encoding.</div>
     <h1>Vector similarity<br>in <span class="accent">pure Go</span></h1>
-    <p>Six metrics. Exact packed search or optional HNSW. Text embedding. Atomic gob/JSON persistence. Zero allocations on distance computation. All pure Go.</p>
+    <p>Six metrics. 4-row blocked exact search or optional HNSW. Hadamard-rotated 1–4 bit quantization. Compact GVEC binary (raw, lossless byte-shuffle, float16) and gob/JSON persistence. Zero allocations on distance computation. All pure Go.</p>
     <div class="hero-actions">
       <a href="#install" class="btn btn-primary">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 2v10M4 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -241,16 +241,16 @@
         <div class="label">dependencies</div>
       </div>
       <div class="stat">
-        <div class="num">6</div>
-        <div class="label">distance metrics</div>
+        <div class="num">32×</div>
+        <div class="label">max vector compression</div>
+      </div>
+      <div class="stat">
+        <div class="num">7×</div>
+        <div class="label">faster binary encoding vs gob</div>
       </div>
       <div class="stat">
         <div class="num">0</div>
         <div class="label">allocations per distance</div>
-      </div>
-      <div class="stat">
-        <div class="num">v1.3</div>
-        <div class="label">gob files still load</div>
       </div>
     </div>
   </div>
@@ -262,7 +262,7 @@
     <div class="section-label">Core API</div>
     <h2>Everything you need for<br>vector similarity</h2>
     <p class="lead">Ten vector operations, six distance metrics, and a production-ready in-memory vector store. All zero-allocation on read paths.</p>
-    <p class="lead">Optional packages add an HNSW approximate index, int8 quantization, and a mutex-wrapped store. The core <code>pkg/vector</code> API stays stdlib-only and backward compatible with v1.3 gob/JSON files.</p>
+    <p class="lead">Optional packages add an HNSW approximate index, Hadamard-rotated 1–4 bit &amp; int8 quantization, and local ONNX neural embeddings. The core <code>pkg/vector</code> API stays stdlib-only and backward compatible with v1.3 gob/JSON files.</p>
 
     <div class="grid-3" style="margin-bottom: 24px;">
       <div class="card">
@@ -300,8 +300,8 @@
         <div class="card-icon blue">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
         </div>
-        <h3>Disk Persistence</h3>
-        <p>Gob or JSON, path or <code>io.Writer</code>. <code>SaveAtomic</code> for temp+rename. v1.3 files still load. ~60MB per 10K vectors at 1536d.</p>
+        <h3>Compact Persistence</h3>
+        <p>Compact GVEC binary (<code>BinaryRaw</code>, lossless <code>BinaryByteShuffle</code>, <code>BinaryFloat16</code>) up to 7× faster and 2.9× smaller than gob, plus gob &amp; JSON. Atomic saves and OOM-safe decoding.</p>
       </div>
       <div class="card">
         <div class="card-icon green">
@@ -318,14 +318,14 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="8" cy="18" r="2"/><circle cx="17" cy="17" r="2"/><path d="M8 8l8 0M8 16l7-7"/></svg>
         </div>
         <h3>HNSW</h3>
-        <p>Pure-Go approximate index in <code>pkg/hnsw</code>. Same <code>Vector</code> type. Exact <code>Store</code> stays brute-force.</p>
+        <p>Pure-Go approximate index in <code>pkg/hnsw</code> with O(N log N) graph construction, bitset visited tracking, binary heaps, and cached norms.</p>
       </div>
       <div class="card">
         <div class="card-icon orange">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6"/></svg>
         </div>
-        <h3>Int8 Quantization</h3>
-        <p><code>pkg/quantize</code> packs vectors to int8 without changing float32 <code>Store</code> precision. Optional sibling, not a silent mode flag.</p>
+        <h3>Hadamard &amp; Int8 Quantization</h3>
+        <p><code>pkg/quantize</code> pairs Fast Walsh-Hadamard rotation with optimal Gaussian Lloyd-Max coding (1–4 bits, up to 32× smaller) alongside zero-alloc direct <code>Int8Store</code> search.</p>
       </div>
       <div class="card">
         <div class="card-icon blue">
@@ -376,14 +376,32 @@ e := vector.<span class="fn">NewHTTPEmbedder</span>(url, model, <span class="fn"
 <!-- Scale -->
 <section class="section" id="scale">
   <div class="container">
-    <div class="section-label">Scale</div>
-    <h2>Exact first.<br>Approximate when you need it.</h2>
-    <p class="lead">Uniform-length stores pack into a row-major array with cached norms. When <em>n</em> outgrows a linear scan, switch to HNSW without changing embedders or <code>Vector</code>.</p>
+    <div class="section-label">Scale &amp; Encoding</div>
+    <h2>Exact first.<br>Compress &amp; approximate when you scale.</h2>
+    <p class="lead">Uniform-length stores pack into a row-major array with cached inverse norms and 4-row blocked inner loops. Beyond linear float32 scan, switch to Hadamard-rotated 1–4 bit encoding or HNSW without changing embedders or <code>Vector</code>.</p>
+
+    <div class="usecase">
+      <div>
+        <h3>Hadamard-Rotated Quantization (1–4 bit)</h3>
+        <p>Data-oblivious Fast Walsh-Hadamard rotation (<code>H·S₂·H·S₁</code>) spreads outlier coordinates uniformly into near-Gaussian values before optimal Lloyd-Max quantization — zero training, exact inner-product isometry, and 4.7× lower L2 error on outlier vectors than naive 4-bit. Scores bit-packed codes directly via L1-resident lookup tables for up to 32× memory savings.</p>
+      </div>
+      <div class="code-mini"><pre><span class="cmt">// Store API (1, 2, 3, or 4 bits per dim)</span>
+rs, _ := quantize.<span class="fn">NewRotatedStore</span>(<span class="fn">1536</span>, <span class="fn">4</span>, vector.<span class="pkg">CosineDistance</span>)
+rs.<span class="fn">Add</span>(<span class="str">"doc"</span>, vec) <span class="cmt">// ~20 µs encode, 0 training</span>
+hits := rs.<span class="fn">SearchIDs</span>(query, <span class="fn">10</span>)
+rs.<span class="fn">Save</span>(<span class="str">"/data/rotated.gvqt"</span>)
+
+<span class="cmt">// Low-level codec API</span>
+rq, _ := quantize.<span class="fn">NewRotatedQuantizer</span>(<span class="fn">1536</span>, <span class="fn">4</span>)
+code, scale, norm := rq.<span class="fn">Encode</span>(vec)
+pq := rq.<span class="fn">PrepareQuery</span>(query)
+dist := rq.<span class="fn">CosineDistPrepared</span>(pq, code, scale, norm)</pre></div>
+    </div>
 
     <div class="usecase">
       <div>
         <h3>HNSW graph</h3>
-        <p>Sibling package, stdlib plus <code>pkg/vector</code> only. Own gob format. <code>RecallAgainst</code> compares to an exact store. Re-rank candidates with <code>vector.Rerank</code> when you want exact scores on a shortlist.</p>
+        <p>Sibling package, stdlib plus <code>pkg/vector</code> only. Uses bitset visited tracking, binary min/max heaps, and cached inverse norms for ~55 µs queries. <code>RecallAgainst</code> compares to an exact store; <code>vector.Rerank</code> rescores shortlists exactly.</p>
       </div>
       <div class="code-mini"><pre><span class="kw">idx</span> := hnsw.<span class="fn">New</span>(<span class="fn">384</span>, vector.<span class="pkg">CosineDistance</span>)
 <span class="kw">idx</span>.<span class="fn">Add</span>(<span class="str">"doc"</span>, vec)
@@ -394,13 +412,12 @@ hits = vector.<span class="fn">Rerank</span>(query, hits, vector.<span class="pk
 
     <div class="usecase">
       <div>
-        <h3>Int8 store</h3>
-        <p>Quantize for memory. <code>Int8Store</code> is a new type so float32 search cannot silently lose precision. Reconstruct or keep a float32 store for exact ranking.</p>
+        <h3>Direct Int8 store</h3>
+        <p>Scalar int8 quantization (4× smaller) with direct asymmetric float32×int8 scoring and cached norms — zero full-store reconstruction during search, dequantizing only the final top-k results.</p>
       </div>
-      <div class="code-mini"><pre>q, scale := quantize.<span class="fn">ToInt8</span>(vec)
-qs := quantize.<span class="fn">NewInt8Store</span>(vector.<span class="pkg">CosineDistance</span>)
+      <div class="code-mini"><pre>qs := quantize.<span class="fn">NewInt8Store</span>(vector.<span class="pkg">CosineDistance</span>)
 qs.<span class="fn">Add</span>(<span class="str">"doc"</span>, vec)
-qs.<span class="fn">Search</span>(query, <span class="fn">10</span>)</pre></div>
+hits := qs.<span class="fn">SearchIDs</span>(query, <span class="fn">10</span>)</pre></div>
     </div>
   </div>
 </section>
@@ -410,12 +427,24 @@ qs.<span class="fn">Search</span>(query, <span class="fn">10</span>)</pre></div>
   <div class="container">
     <div class="section-label">Persistence</div>
     <h2>Save. Load. Repeat.</h2>
-    <p class="lead">Gob-encode your entire store to a file. Restore with metric, metadata, and all data intact. JSON export for debugging. v1.3 files still load.</p>
+    <p class="lead">Choose compact GVEC binary (raw, lossless byte-plane shuffle, or IEEE-754 float16) for speed and size, or keep gob and JSON for v1.3 compatibility and inspection.</p>
 
     <div class="usecase">
       <div>
-        <h3>Gob — compact and atomic</h3>
-        <p>Binary encoding via <code>encoding/gob</code>. <code>SaveAtomic</code> writes a temp file, fsyncs, then renames. Streaming <code>WriteTo</code> / <code>ReadFrom</code> for any <code>io.Writer</code>. Corrupt length mismatches are rejected.</p>
+        <h3>GVEC Binary — fast &amp; compact</h3>
+        <p>Zero-reflection packed binary format with three modes: <code>BinaryRaw</code> (7× faster than gob, 32% smaller), <code>BinaryByteShuffle</code> (100% bit-exact lossless IEEE-754 byte-plane transposition + flate, 42% smaller than gob), and <code>BinaryFloat16</code> (2.9× smaller than gob, &gt;0.99999 cosine fidelity).</p>
+      </div>
+      <div class="code-mini"><pre>store.<span class="fn">SaveBinaryAtomic</span>(<span class="str">"/data/vectors.gvec"</span>, vector.<span class="pkg">BinaryByteShuffle</span>)
+<span class="cmt">// or vector.BinaryRaw / vector.BinaryFloat16</span>
+
+restored := vector.<span class="fn">NewStore</span>(...)
+restored.<span class="fn">LoadBinary</span>(<span class="str">"/data/vectors.gvec"</span>)</pre></div>
+    </div>
+
+    <div class="usecase">
+      <div>
+        <h3>Gob — v1.3 compatible &amp; atomic</h3>
+        <p>Standard <code>encoding/gob</code> persistence. <code>SaveAtomic</code> writes a temp file, fsyncs, then renames. Streaming <code>WriteTo</code> / <code>ReadFrom</code> for any <code>io.Writer</code>. Corrupt length mismatches are rejected.</p>
       </div>
       <div class="code-mini"><pre>store.<span class="fn">SaveAtomic</span>(<span class="str">"/data/vectors.db"</span>)
 
@@ -450,25 +479,53 @@ restored, _ := <span class="pkg">vector</span>.<span class="fn">LoadEmbedder</sp
 <section class="section" id="performance">
   <div class="container">
     <div class="section-label">Performance</div>
-    <h2>Zero-allocation distance<br>computation</h2>
-    <p class="lead">All benchmarks at 1536 dimensions (typical embedding size) on AMD EPYC. Single-pass Cosine and Euclidean — no intermediate vector allocations.</p>
+    <h2>Zero-allocation math.<br>Fast search &amp; encoding.</h2>
+    <p class="lead">Benchmarks at 1536 dimensions (Apple M2 Pro, pure Go). 8-way unrolled kernels with bounds-check elimination, 4-row blocked exact search with cached inverse norms, and L1-LUT quantized scoring.</p>
 
     <table class="perf-table">
       <thead>
-        <tr><th>Operation</th><th>Latency</th><th>Allocs</th></tr>
+        <tr><th>Operation</th><th>Latency</th><th>Memory / Allocs</th></tr>
       </thead>
       <tbody>
-        <tr><td class="name">Dot</td><td class="time">7.5 µs</td><td class="alloc">0</td></tr>
-        <tr><td class="name">Cosine</td><td class="time">9.4 µs</td><td class="alloc">0</td></tr>
-        <tr><td class="name">Euclidean</td><td class="time">8.7 µs</td><td class="alloc">0</td></tr>
-        <tr><td class="name">Manhattan</td><td class="time">9.4 µs</td><td class="alloc">0</td></tr>
-        <tr><td class="name">Search 100 vectors</td><td class="time">3.2 ms</td><td class="alloc">63 KB</td></tr>
-        <tr><td class="name">Search 1,000 vectors</td><td class="time">28.5 ms</td><td class="alloc">74 KB</td></tr>
-        <tr><td class="name">Search 10,000 vectors</td><td class="time">315 ms</td><td class="alloc">185 KB</td></tr>
+        <tr><td class="name">Dot (1536d)</td><td class="time">477 ns</td><td class="alloc">0 B / 0 allocs</td></tr>
+        <tr><td class="name">Norm (1536d)</td><td class="time">322 ns</td><td class="alloc">0 B / 0 allocs</td></tr>
+        <tr><td class="name">Cosine (1536d)</td><td class="time">522 ns</td><td class="alloc">0 B / 0 allocs</td></tr>
+        <tr><td class="name">Euclidean (1536d)</td><td class="time">498 ns</td><td class="alloc">0 B / 0 allocs</td></tr>
+        <tr><td class="name">Manhattan (1536d)</td><td class="time">594 ns</td><td class="alloc">0 B / 0 allocs</td></tr>
+        <tr><td class="name">Search 1,000 × 768d (Cosine / L2)</td><td class="time">145 µs / 148 µs</td><td class="alloc">31 KB (top-10 clones)</td></tr>
+        <tr><td class="name">SearchIDs 10,000 × 1536d</td><td class="time">4.22 ms</td><td class="alloc">968 B / 6 allocs</td></tr>
+        <tr><td class="name">Int8Store SearchIDs (1,000 × 1536d)</td><td class="time">553 µs</td><td class="alloc">488 B / 5 allocs</td></tr>
+        <tr><td class="name">RotatedStore 1-bit / 2-bit / 4-bit (1K × 1536d)</td><td class="time">233 µs / 407 µs / 849 µs</td><td class="alloc">258 KB / 508 KB / 1 MB RAM</td></tr>
+        <tr><td class="name">HNSW SearchIDs (1,000 × 128d)</td><td class="time">55 µs</td><td class="alloc">7.6 KB / 8 allocs</td></tr>
       </tbody>
     </table>
 
-    <p style="margin-top: 16px; font-size: 14px; color: var(--text-tertiary);">Brute-force search is O(n·d). Suitable for datasets up to ~100K vectors. Use <code>pkg/hnsw</code> beyond that, or <code>SearchIDs</code> when you do not need cloned vectors.</p>
+    <table class="perf-table" style="margin-top: 28px;">
+      <thead>
+        <tr><th>Vector Encoding (1,000 × 1536d)</th><th>RAM</th><th>Self-Cosine</th><th>Recall@10</th><th>SearchIDs</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="name">Float32 Store (exact)</td><td class="time">6,000 KB (1×)</td><td class="time">1.0000</td><td class="time">100%</td><td class="time">421 µs</td></tr>
+        <tr><td class="name">Int8Store (scalar 8-bit)</td><td class="alloc">1,508 KB (4×)</td><td class="time">~0.9999</td><td class="time">~99.9%</td><td class="time">553 µs (488 B)</td></tr>
+        <tr><td class="name">RotatedStore (Hadamard 4-bit)</td><td class="alloc">1,008 KB (6× / 8×*)</td><td class="alloc">0.9954</td><td class="alloc">99.0%</td><td class="time">849 µs</td></tr>
+        <tr><td class="name">RotatedStore (Hadamard 2-bit)</td><td class="alloc">508 KB (12× / 16×*)</td><td class="time">0.9423</td><td class="time">97.0%</td><td class="alloc">407 µs</td></tr>
+        <tr><td class="name">RotatedStore (Hadamard 1-bit)</td><td class="alloc">258 KB (23× / 32×*)</td><td class="time">0.8159</td><td class="time">93.0%</td><td class="alloc">233 µs</td></tr>
+      </tbody>
+    </table>
+
+    <table class="perf-table" style="margin-top: 28px;">
+      <thead>
+        <tr><th>Store Wire Encoding (1,000 × 768d)</th><th>Size</th><th>Encode</th><th>Decode</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="name">Gob (v1.3 compat)</td><td class="time">4,413 KB</td><td class="time">6.53 ms</td><td class="time">8.96 ms</td></tr>
+        <tr><td class="name">GVEC BinaryRaw (lossless)</td><td class="alloc">3,007 KB (−32%)</td><td class="alloc">0.91 ms (7.2×)</td><td class="alloc">1.99 ms (4.5×)</td></tr>
+        <tr><td class="name">GVEC BinaryByteShuffle (bit-exact lossless)</td><td class="alloc">2,578 KB (−42%)</td><td class="time">12.6 ms</td><td class="time">20.9 ms</td></tr>
+        <tr><td class="name">GVEC BinaryFloat16 (2 B/dim)</td><td class="alloc">1,507 KB (−66%)</td><td class="alloc">4.97 ms</td><td class="alloc">3.03 ms (3.0×)</td></tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top: 16px; font-size: 14px; color: var(--text-tertiary);">*Hadamard pads dimensions to the next power of two (e.g. 1536 → 2048; power-of-two dims like 512 or 1024 hit exact 8× / 16× / 32× compression). Encode throughput: ~20 µs/vector (~50K vecs/sec single-core at 1536d 4-bit). Use <code>Store</code> for exact search up to ~100K vectors, <code>pkg/quantize</code> for 4×–32× memory savings, or <code>pkg/hnsw</code> for sub-millisecond approximate search.</p>
   </div>
 </section>
 
@@ -503,7 +560,7 @@ restored, _ := <span class="pkg">vector</span>.<span class="fn">LoadEmbedder</sp
       <div class="security-row">
         <span class="badge g">SAFE</span>
         <span style="flex: 1;">Load validation</span>
-        <span class="desc">Gob/JSON with mismatched IDs, vectors, metadata, or HNSW edges is rejected. Existing state is left unchanged.</span>
+        <span class="desc">GVEC/GVQT/Gob/JSON streams validate magic, version, metrics, and bounds with chunked allocation (no header-amplification OOM). Corrupt files leave existing state unchanged.</span>
       </div>
       <div class="security-row">
         <span class="badge y">AWARE</span>

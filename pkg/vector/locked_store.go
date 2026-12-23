@@ -182,3 +182,33 @@ func (ls *LockedStore) ReadJSONFrom(r io.Reader) error {
 	defer ls.mu.Unlock()
 	return ls.s.ReadJSONFrom(r)
 }
+
+func (ls *LockedStore) WriteBinaryTo(w io.Writer, enc BinaryEncoding) (int64, error) {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return ls.s.WriteBinaryTo(w, enc)
+}
+
+func (ls *LockedStore) ReadBinaryFrom(r io.Reader) (int64, error) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.s.ReadBinaryFrom(r)
+}
+
+func (ls *LockedStore) SaveBinary(path string, enc BinaryEncoding) error {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return ls.s.SaveBinary(path, enc)
+}
+
+func (ls *LockedStore) SaveBinaryAtomic(path string, enc BinaryEncoding) error {
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	return ls.s.SaveBinaryAtomic(path, enc)
+}
+
+func (ls *LockedStore) LoadBinary(path string) error {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.s.LoadBinary(path)
+}

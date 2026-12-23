@@ -1,7 +1,6 @@
 package vector
 
 import (
-	"hash/fnv"
 	"math"
 	"math/rand"
 	"strings"
@@ -9,8 +8,9 @@ import (
 )
 
 // projEntry is a single non-zero entry in the sparse projection matrix.
+// Uses int32 for dim (8 bytes total vs 16 with int) for 2x cache density.
 type projEntry struct {
-	dim int     // output dimension index
+	dim int32   // output dimension index
 	val float32 // ±scale
 }
 
@@ -95,6 +95,9 @@ func NewRandomProjections(outputDim int) *RandomProjections {
 
 // NewRandomProjectionsOpts is NewRandomProjections with options.
 func NewRandomProjectionsOpts(outputDim int, opts ...RPOption) *RandomProjections {
+	if outputDim < 0 {
+		outputDim = 0
+	}
 	rp := &RandomProjections{
 		vocab:       make(map[string]int),
 		outputDim:   outputDim,
@@ -256,9 +259,9 @@ func makeProjRow(rng *rand.Rand, D int, scale float32) []projEntry {
 	for j := 0; j < D; j++ {
 		r := rng.Float64()
 		if r < 1.0/6.0 {
-			entries = append(entries, projEntry{dim: j, val: -scale})
+			entries = append(entries, projEntry{dim: int32(j), val: -scale})
 		} else if r < 2.0/6.0 {
-			entries = append(entries, projEntry{dim: j, val: scale})
+			entries = append(entries, projEntry{dim: int32(j), val: scale})
 		}
 	}
 	return entries
@@ -287,25 +290,33 @@ func (rp *RandomProjections) Embed(text string) (Vector, error) {
 		if !ok {
 			continue
 		}
-		w := float32(1)
-		if rp.tfidf && idx < len(rp.idf) {
-			w = rp.idf[idx]
-		}
 		if idx >= len(rp.proj) {
 			continue
 		}
-		for _, e := range rp.proj[idx] {
-			if e.dim < 0 || e.dim >= len(out) {
-				continue
+		row := rp.proj[idx]
+		if rp.tfidf && idx < len(rp.idf) {
+			w := rp.idf[idx]
+			for _, e := range row {
+				if e.dim < 0 || int(e.dim) >= len(out) {
+					continue
+				}
+				out[e.dim] += e.val * w
 			}
-			out[e.dim] += e.val * w
+		} else {
+			for _, e := range row {
+				if e.dim < 0 || int(e.dim) >= len(out) {
+					continue
+				}
+				out[e.dim] += e.val
+			}
 		}
 	}
 
 	n := Norm(out)
 	if n > 0 {
+		inv := 1 / n
 		for i := range out {
-			out[i] /= n
+			out[i] *= inv
 		}
 	}
 	return out, nil
@@ -322,10 +333,14 @@ func (rp *RandomProjections) projIndex(tok string) (int, bool) {
 	return 0, false
 }
 
+// hashToken computes FNV-1a 32-bit hash without heap allocation.
 func hashToken(tok string) uint32 {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(tok))
-	return h.Sum32()
+	var h uint32 = 2166136261
+	for i := 0; i < len(tok); i++ {
+		h ^= uint32(tok[i])
+		h *= 16777619
+	}
+	return h
 }
 
 // VocabSize returns the number of unique tokens in the vocabulary.
@@ -357,6 +372,56 @@ func tokenize(text string) []string {
 }
 
 func tokenizeMin(text string, minLen int) []string {
+	// Fast single-pass ASCII path: avoids strings.ToLower + FieldsFunc double alloc.
+	// Falls back to Unicode path if any non-ASCII byte is present.
+	n := len(text)
+	for i := 0; i < n; i++ {
+		if text[i] >= 0x80 {
+			return tokenizeMinUnicode(text, minLen)
+		}
+	}
+	var tokens []string
+	var lowerBuf []byte
+	i := 0
+	for i < n {
+		// Skip non-alphanumeric ASCII bytes.
+		for i < n && !isASCIIAlnum(text[i]) {
+			i++
+		}
+		start := i
+		hasUpper := false
+		for i < n && isASCIIAlnum(text[i]) {
+			b := text[i]
+			if b >= 'A' && b <= 'Z' {
+				hasUpper = true
+			}
+			i++
+		}
+		tlen := i - start
+		if tlen >= minLen {
+			if !hasUpper {
+				tokens = append(tokens, text[start:i])
+			} else {
+				off := len(lowerBuf)
+				for j := start; j < i; j++ {
+					b := text[j]
+					if b >= 'A' && b <= 'Z' {
+						b += 'a' - 'A'
+					}
+					lowerBuf = append(lowerBuf, b)
+				}
+				tokens = append(tokens, string(lowerBuf[off:]))
+			}
+		}
+	}
+	return tokens
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func tokenizeMinUnicode(text string, minLen int) []string {
 	fields := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})

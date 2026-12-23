@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"math"
 	"runtime"
 	"sort"
 	"sync"
@@ -117,16 +118,16 @@ func Rerank(query Vector, hits []SearchResult, metric Metric, k int) []SearchRes
 	if k <= 0 || len(hits) == 0 {
 		return nil
 	}
-	type scored struct {
+	type item struct {
 		h     SearchResult
 		score float32
 	}
-	kept := make([]scored, 0, len(hits))
+	kept := make([]item, 0, len(hits))
 	for _, h := range hits {
 		if h.Vector == nil {
 			continue
 		}
-		kept = append(kept, scored{h: h, score: Distance(query, h.Vector, metric)})
+		kept = append(kept, item{h: h, score: Distance(query, h.Vector, metric)})
 	}
 	if len(kept) == 0 {
 		return nil
@@ -159,52 +160,176 @@ type scored struct {
 	score float32
 }
 
+type scored64 struct {
+	idx   int
+	score float64
+}
+
+// worseAsc reports whether a ranks worse than b for ascending (lower-is-better) metrics.
+// Ties break by lower index so results are deterministic.
+func worseAsc(a, b scored) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	return a.idx > b.idx
+}
+
+// worseDesc reports whether a ranks worse than b for descending (higher-is-better) metrics.
+func worseDesc(a, b scored) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return a.idx > b.idx
+}
+
+func worseAsc64(a, b scored64) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	return a.idx > b.idx
+}
+
+func heapPushAsc(h []scored, k int, cand scored) []scored {
+	if len(h) < k {
+		h = append(h, cand)
+		i := len(h) - 1
+		for i > 0 {
+			p := (i - 1) >> 1
+			if !worseAsc(h[i], h[p]) {
+				break
+			}
+			h[p], h[i] = h[i], h[p]
+			i = p
+		}
+		return h
+	}
+	if !worseAsc(h[0], cand) {
+		return h
+	}
+	h[0] = cand
+	i, n := 0, len(h)
+	for {
+		l, r, w := 2*i+1, 2*i+2, i
+		if l < n && worseAsc(h[l], h[w]) {
+			w = l
+		}
+		if r < n && worseAsc(h[r], h[w]) {
+			w = r
+		}
+		if w == i {
+			break
+		}
+		h[i], h[w] = h[w], h[i]
+		i = w
+	}
+	return h
+}
+
+func heapPushDesc(h []scored, k int, cand scored) []scored {
+	if len(h) < k {
+		h = append(h, cand)
+		i := len(h) - 1
+		for i > 0 {
+			p := (i - 1) >> 1
+			if !worseDesc(h[i], h[p]) {
+				break
+			}
+			h[p], h[i] = h[i], h[p]
+			i = p
+		}
+		return h
+	}
+	if !worseDesc(h[0], cand) {
+		return h
+	}
+	h[0] = cand
+	i, n := 0, len(h)
+	for {
+		l, r, w := 2*i+1, 2*i+2, i
+		if l < n && worseDesc(h[l], h[w]) {
+			w = l
+		}
+		if r < n && worseDesc(h[r], h[w]) {
+			w = r
+		}
+		if w == i {
+			break
+		}
+		h[i], h[w] = h[w], h[i]
+		i = w
+	}
+	return h
+}
+
+func heapPushAsc64(h []scored64, k int, cand scored64) []scored64 {
+	if len(h) < k {
+		h = append(h, cand)
+		i := len(h) - 1
+		for i > 0 {
+			p := (i - 1) >> 1
+			if !worseAsc64(h[i], h[p]) {
+				break
+			}
+			h[p], h[i] = h[i], h[p]
+			i = p
+		}
+		return h
+	}
+	if !worseAsc64(h[0], cand) {
+		return h
+	}
+	h[0] = cand
+	i, n := 0, len(h)
+	for {
+		l, r, w := 2*i+1, 2*i+2, i
+		if l < n && worseAsc64(h[l], h[w]) {
+			w = l
+		}
+		if r < n && worseAsc64(h[r], h[w]) {
+			w = r
+		}
+		if w == i {
+			break
+		}
+		h[i], h[w] = h[w], h[i]
+		i = w
+	}
+	return h
+}
+
 func (s *Store) search(query Vector, k int, cfg searchConfig) []SearchResult {
 	n := len(s.vectors)
 	if k <= 0 || n == 0 {
 		return nil
 	}
+	if k > n {
+		k = n
+	}
 
 	keep := s.keepFn(cfg)
 	asc := s.metric.Ascending()
-	scoreFn := s.scoreAtFunc(query)
 
-	within := func(score float32) bool {
-		if !cfg.hasMaxDist {
-			return true
-		}
-		if asc {
-			return score <= cfg.maxDist
-		}
-		return score >= cfg.maxDist
-	}
-
-	// worse reports whether a ranks below b (a is the better eviction).
-	// Equal scores: higher index is worse, so lower index wins — deterministic
-	// and matches “first seen” for exact ties.
-	worse := func(a, b scored) bool {
-		if a.score != b.score {
-			if asc {
-				return a.score > b.score
-			}
-			return a.score < b.score
-		}
-		return a.idx > b.idx
+	// Precompute query inverse norm once for CosineDistance packed fast path.
+	var qInvNorm float64
+	if s.metric == CosineDistance && s.packedOK && s.dims > 0 && len(query) == s.dims {
+		qInvNorm = invNormFromSq(dotSelf(query))
 	}
 
 	var heap []scored
 	if cfg.parallel > 0 && n >= cfg.parallel {
-		heap = s.searchParallel(n, k, keep, within, scoreFn, worse)
+		heap = s.searchParallel(n, k, query, qInvNorm, cfg, keep)
 	} else {
-		heap = selectTopK(n, k, keep, within, scoreFn, worse)
+		heap = s.scoreRange(0, n, k, query, qInvNorm, cfg, keep)
 	}
 	if len(heap) == 0 {
 		return nil
 	}
 
-	sort.Slice(heap, func(i, j int) bool {
-		return worse(heap[j], heap[i])
-	})
+	if asc {
+		sort.Slice(heap, func(i, j int) bool { return worseAsc(heap[j], heap[i]) })
+	} else {
+		sort.Slice(heap, func(i, j int) bool { return worseDesc(heap[j], heap[i]) })
+	}
 
 	results := make([]SearchResult, len(heap))
 	for i, h := range heap {
@@ -236,65 +361,384 @@ func (s *Store) keepFn(cfg searchConfig) func(int) bool {
 	}
 }
 
-func selectTopK(n, k int, keep func(int) bool, within func(float32) bool, scoreFn func(int) float32, worse func(a, b scored) bool) []scored {
-	if k > n {
-		k = n
+func (s *Store) scoreRange(lo, hi, k int, query Vector, qInvNorm float64, cfg searchConfig, keep func(int) bool) []scored {
+	span := hi - lo
+	if k > span {
+		k = span
 	}
+	// Fast packed path: uniform dimensions matching query length, zero closure overhead.
+	if s.packedOK && s.dims > 0 && len(query) == s.dims {
+		return s.scoreRangePacked(lo, hi, k, query, qInvNorm, cfg, keep)
+	}
+	return s.scoreRangeGeneric(lo, hi, k, query, cfg, keep)
+}
+
+// dot4 computes Dot(q, r0), Dot(q, r1), Dot(q, r2), Dot(q, r3) in a single pass
+// over q, loading each query element once for 4 rows (4x fewer query loads and
+// higher FMA instruction-level parallelism). All slices must have length n >= unrollMin.
+func dot4(q, r0, r1, r2, r3 []float32) (float32, float32, float32, float32) {
+	n := len(q)
+	_ = q[n-1]
+	_ = r0[n-1]
+	_ = r1[n-1]
+	_ = r2[n-1]
+	_ = r3[n-1]
+	var a0, a1, b0, b1, c0, c1, d0, d1 float32
+	i := 0
+	for ; i+2 <= n; i += 2 {
+		q0, q1 := q[i], q[i+1]
+		a0 += q0 * r0[i]
+		a1 += q1 * r0[i+1]
+		b0 += q0 * r1[i]
+		b1 += q1 * r1[i+1]
+		c0 += q0 * r2[i]
+		c1 += q1 * r2[i+1]
+		d0 += q0 * r3[i]
+		d1 += q1 * r3[i+1]
+	}
+	s0, s1, s2, s3 := a0+a1, b0+b1, c0+c1, d0+d1
+	if i < n {
+		qi := q[i]
+		s0 += qi * r0[i]
+		s1 += qi * r1[i]
+		s2 += qi * r2[i]
+		s3 += qi * r3[i]
+	}
+	return s0, s1, s2, s3
+}
+
+// euclideanSq4 computes squared L2 distances from q to 4 rows in a single pass
+// over q, loading each query element once for 4 rows.
+func euclideanSq4(q, r0, r1, r2, r3 []float32) (float64, float64, float64, float64) {
+	n := len(q)
+	_ = q[n-1]
+	_ = r0[n-1]
+	_ = r1[n-1]
+	_ = r2[n-1]
+	_ = r3[n-1]
+	var a0, a1, b0, b1, c0, c1, d0, d1 float32
+	i := 0
+	for ; i+2 <= n; i += 2 {
+		q0, q1 := q[i], q[i+1]
+		x0 := q0 - r0[i]
+		x1 := q1 - r0[i+1]
+		y0 := q0 - r1[i]
+		y1 := q1 - r1[i+1]
+		z0 := q0 - r2[i]
+		z1 := q1 - r2[i+1]
+		w0 := q0 - r3[i]
+		w1 := q1 - r3[i+1]
+		a0 += x0 * x0
+		a1 += x1 * x1
+		b0 += y0 * y0
+		b1 += y1 * y1
+		c0 += z0 * z0
+		c1 += z1 * z1
+		d0 += w0 * w0
+		d1 += w1 * w1
+	}
+	s0, s1, s2, s3 := float64(a0+a1), float64(b0+b1), float64(c0+c1), float64(d0+d1)
+	if i < n {
+		qi := q[i]
+		x := float64(qi - r0[i])
+		y := float64(qi - r1[i])
+		z := float64(qi - r2[i])
+		w := float64(qi - r3[i])
+		s0 += x * x
+		s1 += y * y
+		s2 += z * z
+		s3 += w * w
+	}
+	if math.IsInf(s0, 0) {
+		s0 = euclideanSq(q, r0)
+	}
+	if math.IsInf(s1, 0) {
+		s1 = euclideanSq(q, r1)
+	}
+	if math.IsInf(s2, 0) {
+		s2 = euclideanSq(q, r2)
+	}
+	if math.IsInf(s3, 0) {
+		s3 = euclideanSq(q, r3)
+	}
+	return s0, s1, s2, s3
+}
+
+// cosineScoreFromDot converts a raw dot product and precomputed inverse norms
+// into a clamped CosineDistance in [0, 2].
+func cosineScoreFromDot(dot float32, qInvNorm, rowInvNorm float64) float32 {
+	if rowInvNorm == 0 {
+		return 1
+	}
+	c := float32(float64(dot) * qInvNorm * rowInvNorm)
+	if c > 1 {
+		return 0
+	}
+	if c < -1 {
+		return 2
+	}
+	return 1 - c
+}
+
+func (s *Store) scoreRangePacked(lo, hi, k int, query Vector, qInvNorm float64, cfg searchConfig, keep func(int) bool) []scored {
+	d := s.dims
+	packed := s.packed
+	hasMax := cfg.hasMaxDist
+	maxDist := cfg.maxDist
+
+	switch s.metric {
+	case CosineDistance:
+		heap := make([]scored, 0, k)
+		if qInvNorm == 0 {
+			// Zero query vector: cosine similarity is 0, distance is 1 for every row.
+			if hasMax && 1 > maxDist {
+				return nil
+			}
+			for i := lo; i < hi; i++ {
+				if keep != nil && !keep(i) {
+					continue
+				}
+				heap = heapPushAsc(heap, k, scored{i, 1})
+				if len(heap) == k {
+					// All scores are identical (1) and indices increase monotonically.
+					break
+				}
+			}
+			return heap
+		}
+		invNorms := s.invNorms
+		i := lo
+		if keep == nil && d >= unrollMin {
+			for ; i+4 <= hi; i += 4 {
+				off0 := i * d
+				off1 := off0 + d
+				off2 := off1 + d
+				off3 := off2 + d
+				d0, d1, d2, d3 := dot4(
+					query,
+					packed[off0:off0+d],
+					packed[off1:off1+d],
+					packed[off2:off2+d],
+					packed[off3:off3+d],
+				)
+				s0 := cosineScoreFromDot(d0, qInvNorm, invNorms[i])
+				s1 := cosineScoreFromDot(d1, qInvNorm, invNorms[i+1])
+				s2 := cosineScoreFromDot(d2, qInvNorm, invNorms[i+2])
+				s3 := cosineScoreFromDot(d3, qInvNorm, invNorms[i+3])
+				if !hasMax || s0 <= maxDist {
+					heap = heapPushAsc(heap, k, scored{i, s0})
+				}
+				if !hasMax || s1 <= maxDist {
+					heap = heapPushAsc(heap, k, scored{i + 1, s1})
+				}
+				if !hasMax || s2 <= maxDist {
+					heap = heapPushAsc(heap, k, scored{i + 2, s2})
+				}
+				if !hasMax || s3 <= maxDist {
+					heap = heapPushAsc(heap, k, scored{i + 3, s3})
+				}
+			}
+		}
+		for ; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			score := cosineScoreFromDot(Dot(query, packed[off:off+d]), qInvNorm, invNorms[i])
+			if hasMax && score > maxDist {
+				continue
+			}
+			heap = heapPushAsc(heap, k, scored{i, score})
+		}
+		return heap
+
+	case EuclideanDistance:
+		if hasMax && maxDist < 0 {
+			return nil
+		}
+		maxD2Lo := float64(maxDist) * float64(maxDist)
+		nextMax := float64(math.Nextafter32(maxDist, float32(math.Inf(1))))
+		maxD2Hi := nextMax * nextMax
+		withinEuc := func(d2 float64) bool {
+			if !hasMax || d2 <= maxD2Lo {
+				return true
+			}
+			if d2 > maxD2Hi {
+				return false
+			}
+			return float32(math.Sqrt(d2)) <= maxDist
+		}
+		heap64 := make([]scored64, 0, k)
+		i := lo
+		if keep == nil && d >= unrollMin {
+			for ; i+4 <= hi; i += 4 {
+				off0 := i * d
+				off1 := off0 + d
+				off2 := off1 + d
+				off3 := off2 + d
+				d0, d1, d2, d3 := euclideanSq4(
+					query,
+					packed[off0:off0+d],
+					packed[off1:off1+d],
+					packed[off2:off2+d],
+					packed[off3:off3+d],
+				)
+				if withinEuc(d0) {
+					heap64 = heapPushAsc64(heap64, k, scored64{i, d0})
+				}
+				if withinEuc(d1) {
+					heap64 = heapPushAsc64(heap64, k, scored64{i + 1, d1})
+				}
+				if withinEuc(d2) {
+					heap64 = heapPushAsc64(heap64, k, scored64{i + 2, d2})
+				}
+				if withinEuc(d3) {
+					heap64 = heapPushAsc64(heap64, k, scored64{i + 3, d3})
+				}
+			}
+		}
+		for ; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			d2 := euclideanSq(query, packed[off:off+d])
+			if !withinEuc(d2) {
+				continue
+			}
+			heap64 = heapPushAsc64(heap64, k, scored64{i, d2})
+		}
+		heap := make([]scored, len(heap64))
+		for j, h := range heap64 {
+			heap[j] = scored{h.idx, float32(math.Sqrt(h.score))}
+		}
+		return heap
+
+	case DotProductSimilarity:
+		heap := make([]scored, 0, k)
+		i := lo
+		if keep == nil && d >= unrollMin {
+			for ; i+4 <= hi; i += 4 {
+				off0 := i * d
+				off1 := off0 + d
+				off2 := off1 + d
+				off3 := off2 + d
+				d0, d1, d2, d3 := dot4(
+					query,
+					packed[off0:off0+d],
+					packed[off1:off1+d],
+					packed[off2:off2+d],
+					packed[off3:off3+d],
+				)
+				if !hasMax || d0 >= maxDist {
+					heap = heapPushDesc(heap, k, scored{i, d0})
+				}
+				if !hasMax || d1 >= maxDist {
+					heap = heapPushDesc(heap, k, scored{i + 1, d1})
+				}
+				if !hasMax || d2 >= maxDist {
+					heap = heapPushDesc(heap, k, scored{i + 2, d2})
+				}
+				if !hasMax || d3 >= maxDist {
+					heap = heapPushDesc(heap, k, scored{i + 3, d3})
+				}
+			}
+		}
+		for ; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			score := Dot(query, packed[off:off+d])
+			if hasMax && score < maxDist {
+				continue
+			}
+			heap = heapPushDesc(heap, k, scored{i, score})
+		}
+		return heap
+
+	case ManhattanDistance:
+		heap := make([]scored, 0, k)
+		for i := lo; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			score := Manhattan(query, packed[off:off+d])
+			if hasMax && score > maxDist {
+				continue
+			}
+			heap = heapPushAsc(heap, k, scored{i, score})
+		}
+		return heap
+
+	case ChebyshevDistance:
+		heap := make([]scored, 0, k)
+		for i := lo; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			score := Chebyshev(query, packed[off:off+d])
+			if hasMax && score > maxDist {
+				continue
+			}
+			heap = heapPushAsc(heap, k, scored{i, score})
+		}
+		return heap
+
+	case HammingDistance:
+		heap := make([]scored, 0, k)
+		for i := lo; i < hi; i++ {
+			if keep != nil && !keep(i) {
+				continue
+			}
+			off := i * d
+			score := Hamming(query, packed[off:off+d])
+			if hasMax && score > maxDist {
+				continue
+			}
+			heap = heapPushAsc(heap, k, scored{i, score})
+		}
+		return heap
+
+	default:
+		return s.scoreRangeGeneric(lo, hi, k, query, cfg, keep)
+	}
+}
+
+func (s *Store) scoreRangeGeneric(lo, hi, k int, query Vector, cfg searchConfig, keep func(int) bool) []scored {
 	heap := make([]scored, 0, k)
-	// Max-heap on "worseness": root is the worst kept result so a better
-	// candidate evicts it. The v1.3 sift compared parent-worse-than-child
-	// and only looked correct when k >= n (no evictions).
-	siftUp := func(i int) {
-		for i > 0 {
-			parent := (i - 1) / 2
-			if !worse(heap[i], heap[parent]) {
-				break
-			}
-			heap[parent], heap[i] = heap[i], heap[parent]
-			i = parent
-		}
-	}
-	siftDown := func() {
-		i := 0
-		for {
-			l, r, w := 2*i+1, 2*i+2, i
-			if l < len(heap) && worse(heap[l], heap[w]) {
-				w = l
-			}
-			if r < len(heap) && worse(heap[r], heap[w]) {
-				w = r
-			}
-			if w == i {
-				break
-			}
-			heap[i], heap[w] = heap[w], heap[i]
-			i = w
-		}
-	}
-	for i := 0; i < n; i++ {
+	m := s.metric
+	asc := m.Ascending()
+	hasMax := cfg.hasMaxDist
+	maxDist := cfg.maxDist
+	for i := lo; i < hi; i++ {
 		if keep != nil && !keep(i) {
 			continue
 		}
-		score := scoreFn(i)
-		if !within(score) {
-			continue
+		score := Distance(query, s.row(i), m)
+		if hasMax {
+			if asc && score > maxDist {
+				continue
+			}
+			if !asc && score < maxDist {
+				continue
+			}
 		}
-		cand := scored{i, score}
-		if len(heap) < k {
-			heap = append(heap, cand)
-			siftUp(len(heap) - 1)
-		} else if worse(heap[0], cand) {
-			heap[0] = cand
-			siftDown()
+		if asc {
+			heap = heapPushAsc(heap, k, scored{i, score})
+		} else {
+			heap = heapPushDesc(heap, k, scored{i, score})
 		}
 	}
 	return heap
 }
 
-func (s *Store) searchParallel(n, k int, keep func(int) bool, within func(float32) bool, scoreFn func(int) float32, worse func(a, b scored) bool) []scored {
+func (s *Store) searchParallel(n, k int, query Vector, qInvNorm float64, cfg searchConfig, keep func(int) bool) []scored {
 	workers := runtime.GOMAXPROCS(0)
 	if workers < 2 {
-		return selectTopK(n, k, keep, within, scoreFn, worse)
+		return s.scoreRange(0, n, k, query, qInvNorm, cfg, keep)
 	}
 	if workers > n {
 		workers = n
@@ -314,84 +758,21 @@ func (s *Store) searchParallel(n, k int, keep func(int) bool, within func(float3
 		wg.Add(1)
 		go func(w, lo, hi int) {
 			defer wg.Done()
-			localKeep := keep
-			if localKeep != nil {
-				// keep already closes over store; read-only.
-			}
-			// Score a contiguous slice by wrapping scoreFn/keep with an offset.
-			// selectTopK indexes 0..span-1, so we translate.
-			span := hi - lo
-			partial[w] = selectTopK(span, k,
-				func(j int) bool {
-					i := lo + j
-					if keep != nil && !keep(i) {
-						return false
-					}
-					return true
-				},
-				within,
-				func(j int) float32 { return scoreFn(lo + j) },
-				func(a, b scored) bool {
-					a.idx += lo
-					b.idx += lo
-					return worse(a, b)
-				},
-			)
-			for i := range partial[w] {
-				partial[w][i].idx += lo
-			}
+			partial[w] = s.scoreRange(lo, hi, k, query, qInvNorm, cfg, keep)
 		}(w, lo, hi)
 	}
 	wg.Wait()
 
+	asc := s.metric.Ascending()
 	merged := make([]scored, 0, k)
-	siftUp := func(i int) {
-		for i > 0 {
-			parent := (i - 1) / 2
-			if !worse(merged[i], merged[parent]) {
-				break
-			}
-			merged[parent], merged[i] = merged[i], merged[parent]
-			i = parent
-		}
-	}
-	siftDown := func() {
-		i := 0
-		for {
-			l, r, w := 2*i+1, 2*i+2, i
-			if l < len(merged) && worse(merged[l], merged[w]) {
-				w = l
-			}
-			if r < len(merged) && worse(merged[r], merged[w]) {
-				w = r
-			}
-			if w == i {
-				break
-			}
-			merged[i], merged[w] = merged[w], merged[i]
-			i = w
-		}
-	}
 	for _, part := range partial {
 		for _, cand := range part {
-			if len(merged) < k {
-				merged = append(merged, cand)
-				siftUp(len(merged) - 1)
-				continue
-			}
-			if worse(merged[0], cand) {
-				merged[0] = cand
-				siftDown()
+			if asc {
+				merged = heapPushAsc(merged, k, cand)
+			} else {
+				merged = heapPushDesc(merged, k, cand)
 			}
 		}
 	}
 	return merged
-}
-
-// scoreAtFunc returns a closure that scores stored row i against query.
-func (s *Store) scoreAtFunc(query Vector) func(int) float32 {
-	m := s.metric
-	return func(i int) float32 {
-		return Distance(query, s.row(i), m)
-	}
 }

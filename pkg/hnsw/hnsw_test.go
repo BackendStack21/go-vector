@@ -226,6 +226,79 @@ func TestHNSWLoadEmpty(t *testing.T) {
 	}
 }
 
+func TestHNSWSearchIDsAndDotMetric(t *testing.T) {
+	rng := rand.New(rand.NewSource(11))
+	exact := vector.NewStore(vector.DotProductSimilarity)
+	idx := New(16, vector.DotProductSimilarity, WithM(8), WithEfConstruction(32), WithEfSearch(32), WithSeed(11))
+	for i := 0; i < 60; i++ {
+		v := make(vector.Vector, 16)
+		for j := range v {
+			v[j] = rng.Float32()*2 - 1
+		}
+		v = vector.Normalize(v)
+		exact.Add(itoa(i), v)
+		idx.Add(itoa(i), v)
+	}
+	q := exact.Get("5")
+	res := idx.Search(q, 5)
+	hits := idx.SearchIDs(q, 5)
+	if len(res) != 5 || len(hits) != 5 || res[0].ID != "5" || hits[0].ID != "5" {
+		t.Fatalf("Search vs SearchIDs: %+v vs %+v", res, hits)
+	}
+	if idx.SearchIDs(q, 0) != nil {
+		t.Fatal("k=0")
+	}
+	// Edge case: WithM(1) must not divide by ln(1)=0.
+	idxM1 := New(4, vector.CosineDistance, WithM(1))
+	idxM1.Add("x", vector.Vector{1, 0, 0, 0})
+	idxM1.Add("y", vector.Vector{0, 1, 0, 0})
+	if len(idxM1.SearchIDs(vector.Vector{1, 0, 0, 0}, 1)) != 1 {
+		t.Fatal("M=1 search")
+	}
+}
+
+func BenchmarkHNSWSearch1000(b *testing.B) {
+	const n, d = 1000, 128
+	rng := rand.New(rand.NewSource(1))
+	idx := New(d, vector.CosineDistance, WithM(16), WithEfConstruction(64), WithEfSearch(64))
+	for i := 0; i < n; i++ {
+		v := make(vector.Vector, d)
+		for j := range v {
+			v[j] = rng.Float32()*2 - 1
+		}
+		idx.Add(itoa(i), vector.Normalize(v))
+	}
+	q := make(vector.Vector, d)
+	for j := range q {
+		q[j] = rng.Float32()*2 - 1
+	}
+	q = vector.Normalize(q)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		idx.SearchIDs(q, 10)
+	}
+}
+
+func BenchmarkHNSWBuild500(b *testing.B) {
+	const n, d = 500, 64
+	rng := rand.New(rand.NewSource(1))
+	vecs := make([]vector.Vector, n)
+	for i := 0; i < n; i++ {
+		v := make(vector.Vector, d)
+		for j := range v {
+			v[j] = rng.Float32()*2 - 1
+		}
+		vecs[i] = vector.Normalize(v)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		idx := New(d, vector.CosineDistance, WithM(12), WithEfConstruction(48))
+		for j, v := range vecs {
+			idx.Add(itoa(j), v)
+		}
+	}
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"
